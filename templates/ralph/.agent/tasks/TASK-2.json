@@ -2,7 +2,7 @@
   "id": "TASK-2",
   "title": "{{One bounded feature outcome}}",
   "category": "functional",
-  "description": "{{Expected behavior and the specific Brief acceptance checks covered}}",
+  "description": "{{Expected behavior and the specific PRD acceptance checks covered}}",
   "acceptanceCriteria": [
     "{{Observable success result}}",
     "{{Relevant failure or recovery result}}"
@@ -26,6 +26,6 @@
   ],
   "estimatedComplexity": "low",
   "technicalNotes": [
-    "Must not: {{Specific excluded behavior from the Brief}}"
+    "Must not: {{Specific excluded behavior from the PRD}}"
   ]
 }

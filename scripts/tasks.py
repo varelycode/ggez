@@ -106,10 +106,10 @@ def markdown(value):
     return re.sub(r'([\\`*_\[\]#|])', r'\\\1', value)
 
 
-def render(tasks, title, brief):
+def render(tasks, title, prd):
     lines = [f'# {markdown(title)} — Tasks', '',
              '> Generated from Ralph JSON. Edit JSON and regenerate; checklist edits do not update task state.', '',
-             f'**Brief:** {markdown(brief)}', '', '## Queue', '']
+             f'**PRD:** {markdown(prd)}', '', '## Queue', '']
     for row, spec in tasks:
         checked = 'x' if row['passes'] else ' '
         lines += [f'- [{checked}] {row["id"]} — {markdown(row["title"])}', '',
@@ -138,8 +138,8 @@ def render(tasks, title, brief):
     next_task = next((row for row, _ in tasks if not row['passes']), None)
     status = f'{next_task["id"]} — {markdown(next_task["title"])}' if next_task else 'None — queue complete'
     lines += ['## Ralph rules', '',
-              '1. Read the Brief. Work on the first unchecked task only; stop if blocked.',
-              '2. Stay within its scope and honor the Brief’s stop conditions.',
+              '1. Read the PRD. Work on the first unchecked task only; stop if blocked.',
+              '2. Stay within its scope and honor the PRD’s stop conditions.',
               '3. Report checks, failures, and corrections in the active agent run. Keep secrets and private data out.',
               '4. Update JSON completion fields only after verification, then regenerate this view.',
               '5. Stop on scope expansion or repeated failure and set the task Result before handing off.', '',
@@ -153,12 +153,12 @@ def main():
     parser.add_argument('--root', type=Path, default=Path('.'))
     parser.add_argument('--allow-placeholders', action='store_true', help='Inspect templates only; not ready for execution')
     parser.add_argument('--title', default='Feature')
-    parser.add_argument('--brief', default='.agent/prd/PRD.md')
+    parser.add_argument('--prd', '--brief', default='.agent/prd/PRD.md')
     args = parser.parse_args()
     try:
         tasks = load_tasks(args.root, args.allow_placeholders)
         if args.command == 'render':
-            print(render(tasks, args.title, args.brief), end='')
+            print(render(tasks, args.title, args.prd), end='')
         else:
             suffix = ' (template placeholders allowed)' if args.allow_placeholders else ''
             print(f'Validated {len(tasks)} task records{suffix}. Implementation was not checked.')

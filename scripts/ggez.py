@@ -24,15 +24,17 @@ TEMPLATES = ('prd.md', 'tasks.md')
 LEGACY_TEMPLATES = ('evidence.md', 'review.md')
 BUNDLE = Path(__file__).resolve().parents[1] / 'templates'
 MANIFEST = '.ggez/install.json'
+ACTIVE_FEATURE = '.ggez/active-feature'
 MANIFEST_VERSION = 2
-VERSION = '0.3.0'
+VERSION = '0.4.0'
 
 
 # Revision identities
 
-REVISION_KINDS = ('brief', 'tasks')
+REVISION_KINDS = ('prd', 'tasks')
 REVISION_RE = re.compile(
-    r'^(brief|tasks)-([0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})-([0-9a-f]{16})$')
+    r'^(prd|brief|tasks)-([0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})-([0-9a-f]{16})$')
+TASK_REVIEW_RE = re.compile(r'^  - \*\*Review:\*\* (?:Approved|Skipped) (tasks-\S+)$')
 
 
 class RevisionError(ValueError):
@@ -61,7 +63,7 @@ def canonical_definition(content, kind):
     revision_require(kind in REVISION_KINDS, 'Unknown revision kind: ' + str(kind))
     text = content.replace('\r\n', '\n').replace('\r', '\n')
     ignored = {'Revision', 'Content digest', 'Approval'}
-    if kind == 'brief':
+    if kind == 'prd':
         ignored.add('Status')
     output = []
     for line in text.splitlines():
@@ -69,6 +71,8 @@ def canonical_definition(content, kind):
         if match and match.group(1) in ignored:
             continue
         if kind == 'tasks' and re.match(r'^\*\*Next task:\*\*', line):
+            continue
+        if kind == 'tasks' and TASK_REVIEW_RE.fullmatch(line):
             continue
         if kind == 'tasks' and re.match(r'^\s+- \*\*Result:\*\*', line):
             line = re.sub(r'^(\s+- \*\*Result:\*\*).*$', r'\1 Pending', line)
@@ -104,6 +108,8 @@ def parse_revision_id(value, expected_kind=None):
     match = REVISION_RE.fullmatch(value or '')
     revision_require(bool(match), 'Invalid revision ID: ' + str(value))
     kind, uuid_text, digest_prefix = match.groups()
+    if kind == 'brief':
+        kind = 'prd'
     revision_require(expected_kind is None or kind == expected_kind,
                      'Expected a ' + str(expected_kind) + ' revision ID.')
     identifier = uuid.UUID(uuid_text)
@@ -168,7 +174,7 @@ class DocumentRevision:
 
 @dataclass(frozen=True)
 class Lineage:
-    brief: DocumentRevision
+    prd: DocumentRevision
     tasks: DocumentRevision
     state: str = 'Current'
     issue: str = ''
@@ -396,7 +402,7 @@ def init_project(args):
             print('Cancelled; no files changed. Use --yes after reviewing the preview.')
             return 0
     apply_init(root, before, desired)
-    print('Initialized. Start a blank Brief from .ggez/templates/prd.md; fill Outcome and Context yourself.')
+    print('Initialized. Start a blank PRD from .ggez/templates/prd.md; fill Outcome and Context yourself.')
     return 0
 
 
@@ -415,6 +421,14 @@ def project_root(directory):
     return root
 
 
+def prd_filename(root, path):
+    base = 'features/' + path.name + '/'
+    modern = read_target(root, base + 'prd.md') is not None
+    legacy = read_target(root, base + 'brief.md') is not None
+    require(not (modern and legacy), 'Two PRD files in ' + str(path) + '. Choose one before continuing.')
+    return 'brief.md' if legacy else 'prd.md'
+
+
 def feature_paths(root):
     folder = root / 'features'
     require(not folder.is_symlink(), 'Resolve symlink before planning: ' + str(folder))
@@ -424,7 +438,7 @@ def feature_paths(root):
     paths = []
     for path in sorted(folder.iterdir()):
         require(not path.is_symlink(), 'Resolve feature symlink: ' + path.name)
-        if path.is_dir() and read_target(root, 'features/' + path.name + '/brief.md') is not None:
+        if path.is_dir() and (path / prd_filename(root, path)).is_file():
             paths.append(path)
     return paths
 
@@ -479,11 +493,14 @@ def create_feature(root, title):
             and '/' not in title and '\\' not in title and title not in ('.', '..'),
             'Use a title of 1–100 characters without paths or control characters.')
     template = read_target(root, '.ggez/templates/prd.md')
-    require(template is not None, 'Brief template is missing. Restore it before planning.')
+    require(template is not None, 'PRD template is missing. Restore it before planning.')
     text = template.decode('utf-8')
-    require(text.startswith('# [Feature name] — Brief\n'), 'Brief template needs its original title placeholder.')
+    # Projects can update the CLI before refreshing their installed templates.
+    if text.startswith('# [Feature name] — Brief\n'):
+        text = (text.replace('Brief', 'PRD').replace('ggez revise brief', 'ggez revise prd'))
+    require(text.startswith('# [Feature name] — PRD\n'), 'PRD template needs its original title placeholder.')
     # Replacing only the title preserves every required and optional placeholder.
-    text = text.replace('# [Feature name] — Brief', '# ' + title + ' — Brief', 1)
+    text = text.replace('# [Feature name] — PRD', '# ' + title + ' — PRD', 1)
     feature_paths(root)
     folder = root / 'features'
     created_folder = not folder.exists()
@@ -500,12 +517,12 @@ def create_feature(root, title):
             path = candidate
             break
         require(path is not None, 'Too many features with this title. Choose a different title.')
-        with (path / 'brief.md').open('x', encoding='utf-8') as output:
+        with (path / 'prd.md').open('x', encoding='utf-8') as output:
             output.write(text)
         return path
     except (OSError, ProjectError, KeyboardInterrupt):
         if path is not None:
-            (path / 'brief.md').unlink(missing_ok=True)
+            (path / 'prd.md').unlink(missing_ok=True)
             path.rmdir()
         if created_folder:
             try:
@@ -515,22 +532,23 @@ def create_feature(root, title):
         raise
 
 
-def print_handoff(path):
-    print('Brief: ' + str(path / 'brief.md'))
-    print('Loop: fill Brief → record and approve revisions → build and test → accept the outcome.')
+def print_handoff(root, path):
+    document = str(path / prd_filename(root, path))
+    print('PRD: ' + document)
+    print('Loop: fill PRD → record and approve revisions → build and test → accept the outcome.')
     print('\nCopy into Codex, Cursor, or Claude:')
-    print('Read AGENTS.md and ' + str(path / 'brief.md') + '. '
+    print('Read AGENTS.md and ' + document + '. '
           'I fill Goal, Why now, and User-visible result; never fill those required Outcome fields for me. '
           'I also provide the Context sources or exact no-context statement. '
           'Before preparing tasks, read the direct sources in Context. Do not load references '
-          'found inside them unless the work requires it. Record the completed Brief with '
-          '`ggez revise brief`, then get my approval. Prepare tasks from that exact Brief, record '
+          'found inside them unless the work requires it. Record the completed PRD with '
+          '`ggez revise prd`, then get my approval. Prepare tasks from that exact PRD, record '
           'them with `ggez revise tasks`, then get my approval of that task revision. '
           'Execute only approved tasks. Each task has one Result: Pending, Pass, Fail, Blocked, '
           'or Interrupted; check it only with Pass. Verified is default: test one task, update its '
           'Result, then wait for my review. If I explicitly choose Unverified, continue approved '
           'tasks after tests. Use `ggez check` to validate lineage. Stop on failures or blockers. '
-          'Final Brief acceptance is mine.')
+          'Final PRD acceptance is mine.')
 
 
 def plan_feature(args):
@@ -553,7 +571,7 @@ def plan_feature(args):
             path = create_feature(root, title)
         else:
             path = selected
-    print_handoff(path)
+    print_handoff(root, path)
     return 0
 
 
@@ -581,7 +599,7 @@ def approved(text):
 def valid_context(text):
     body = section(text, 'Context — **Required**')
     body = re.sub(r'<!--.*?-->', '', body, flags=re.S).strip()
-    if body == 'None beyond AGENTS.md and this Brief':
+    if body in ('None beyond AGENTS.md and this PRD', 'None beyond AGENTS.md and this Brief'):
         return True
     lines = [line.strip() for line in body.splitlines() if line.strip()]
     first_source = next((index for index, line in enumerate(lines)
@@ -628,6 +646,7 @@ class TaskStatus:
     title: str
     result: str
     done_when: str
+    review: str
 
     @property
     def label(self):
@@ -653,8 +672,11 @@ def read_tasks(text):
         require(checked == (result == 'Pass'),
                 task_id + ' must be checked exactly when Result is Pass.')
         done_when = re.search(r'^[ \t]+- Done when:[ \t]*([^\n]+)', body, re.M)
+        reviews = re.findall(r'^  - \*\*Review:\*\*[ \t]*([^\n]*)', body, re.M)
+        require(len(reviews) <= 1, task_id + ' has multiple review records.')
         rows.append(TaskStatus(task_id, title, result,
-                               done_when.group(1).strip() if done_when else ''))
+                               done_when.group(1).strip() if done_when else '',
+                               reviews[0].strip() if reviews else ''))
     require(len({row.task_id for row in rows}) == len(rows), 'Duplicate task ID in tasks.md.')
     return rows
 
@@ -663,7 +685,7 @@ def acceptance_checks(text):
     body = section(text, 'Acceptance checks')
     matches = re.findall(r'^- \[([ xX])\] .+$', body, re.M)
     require(len(matches) == len(re.findall(r'^- \[.*\]', body, re.M)),
-            'Malformed Brief acceptance checks.')
+            'Malformed PRD acceptance checks.')
     return [check.lower() == 'x' for check in matches]
 
 
@@ -693,7 +715,7 @@ def clear_approval(text, kind):
     if re.search(pattern, text, re.M):
         text = re.sub(pattern, '**Approval:** [Reviewer and date; leave blank until approved]',
                       text, count=1, flags=re.M)
-    if kind == 'brief' and re.search(r'^\*\*Status:\*\*[^\n]*$', text, re.M):
+    if kind == 'prd' and re.search(r'^\*\*Status:\*\*[^\n]*$', text, re.M):
         text = re.sub(r'^\*\*Status:\*\*[^\n]*$', '**Status:** Draft',
                       text, count=1, flags=re.M)
     return text
@@ -705,7 +727,7 @@ def stamped_text(content, kind, source_revision='', now_ms=None, entropy=None):
     prospective = content
     values = []
     if kind == 'tasks':
-        parse_revision_id(source_revision, 'brief')
+        parse_revision_id(source_revision, 'prd')
         prospective = replace_managed_fields(prospective, [('Derived from', source_revision)])
         values.append(('Derived from', source_revision))
     identity = revision_identity(
@@ -745,22 +767,25 @@ def atomic_document_write(root, relative_name, before, after, replace_file=None)
 
 
 def revise_document(root, path, kind, now_ms=None, entropy=None, replace_file=None):
-    require(kind in REVISION_KINDS, 'Choose brief or tasks.')
-    base = 'features/' + path.name + '/'
-    brief = read_document(root, base + 'brief.md')
-    require(bool(brief), 'Brief is missing or empty: ' + base + 'brief.md')
-    require(bool(field(brief, 'Goal')) and valid_context(brief),
-            'Complete the Brief goal and Context before recording a revision.')
-    source_revision = ''
     if kind == 'brief':
-        name, content = base + 'brief.md', brief
+        kind = 'prd'
+    require(kind in REVISION_KINDS, 'Choose prd or tasks.')
+    base = 'features/' + path.name + '/'
+    prd_path = base + prd_filename(root, path)
+    prd = read_document(root, prd_path)
+    require(bool(prd), 'PRD is missing or empty: ' + prd_path)
+    require(bool(field(prd, 'Goal')) and valid_context(prd),
+            'Complete the PRD goal and Context before recording a revision.')
+    source_revision = ''
+    if kind == 'prd':
+        name, content = prd_path, prd
     else:
-        require(approved(brief), 'Approve the Brief before recording a task-set revision.')
-        source_revision = field(brief, 'Revision')
-        source_digest = field(brief, 'Content digest')
+        require(approved(prd), 'Approve the PRD before recording a task-set revision.')
+        source_revision = field(prd, 'Revision')
+        source_digest = field(prd, 'Content digest')
         require(bool(source_revision) and bool(source_digest),
-                'Run ggez revise brief before recording a task-set revision.')
-        verify_revision(source_revision, source_digest, brief, 'brief')
+                'Run ggez revise prd before recording a task-set revision.')
+        verify_revision(source_revision, source_digest, prd, 'prd')
         name = base + 'tasks.md'
         content = read_document(root, name)
         require(bool(content), 'Tasks are missing or empty: ' + name)
@@ -809,31 +834,31 @@ def inspect_document_revision(text, kind):
         return DocumentRevision('invalid', revision, message=str(exc))
 
 
-def inspect_lineage(brief, tasks):
-    brief_info = inspect_document_revision(brief, 'brief')
+def inspect_lineage(prd, tasks):
+    prd_info = inspect_document_revision(prd, 'prd')
     task_info = (inspect_document_revision(tasks, 'tasks') if tasks else
                  DocumentRevision(
                      'missing', message='Create tasks.md, then run ggez revise tasks.'))
-    if brief_info.state != 'valid':
-        return Lineage(brief_info, task_info, 'Missing revision metadata', brief_info.message)
+    if prd_info.state != 'valid':
+        return Lineage(prd_info, task_info, 'Missing revision metadata', prd_info.message)
     if task_info.state != 'valid':
-        return Lineage(brief_info, task_info, 'Missing revision metadata', task_info.message)
+        return Lineage(prd_info, task_info, 'Missing revision metadata', task_info.message)
     source = field(tasks, 'Derived from')
     try:
-        parse_revision_id(source, 'brief')
+        parse_revision_id(source, 'prd')
     except ProjectError as exc:
-        return Lineage(brief_info, task_info, 'Invalid task lineage', str(exc))
-    if source != brief_info.revision:
-        issue = ('Tasks derive from ' + source + ', but the current Brief is ' +
-                 brief_info.revision + '. Regenerate the tasks, then run ggez revise tasks.')
-        return Lineage(brief_info, task_info, 'Stale', issue)
-    return Lineage(brief_info, task_info)
+        return Lineage(prd_info, task_info, 'Invalid task lineage', str(exc))
+    if source != prd_info.revision:
+        issue = ('Tasks derive from ' + source + ', but the current PRD is ' +
+                 prd_info.revision + '. Regenerate the tasks, then run ggez revise tasks.')
+        return Lineage(prd_info, task_info, 'Stale', issue)
+    return Lineage(prd_info, task_info)
 
 
 def lineage_fields(lineage):
     return (
-        ('Brief revision', lineage.brief.revision or 'Untracked'),
-        ('Brief created', lineage.brief.created),
+        ('PRD revision', lineage.prd.revision or 'Untracked'),
+        ('PRD created', lineage.prd.created),
         ('Task revision', lineage.tasks.revision or 'Untracked'),
         ('Task created', lineage.tasks.created),
         ('Lineage', lineage.display),
@@ -843,7 +868,7 @@ def lineage_fields(lineage):
 def duplicate_revision_warnings(root, selected_ids):
     records = []
     for path in feature_paths(root):
-        for kind, filename in (('brief', 'brief.md'), ('tasks', 'tasks.md')):
+        for kind, filename in (('prd', prd_filename(root, path)), ('tasks', 'tasks.md')):
             text = read_document(root, 'features/' + path.name + '/' + filename)
             if not text:
                 continue
@@ -887,16 +912,16 @@ def check_feature(args):
         print('Cancelled; no files changed.')
         return 0
     base = 'features/' + path.name + '/'
-    brief = read_document(root, base + 'brief.md')
+    prd = read_document(root, base + prd_filename(root, path))
     tasks = read_document(root, base + 'tasks.md')
-    require(bool(brief), 'Brief is missing or empty: ' + base + 'brief.md')
-    require(bool(field(brief, 'Goal')) and valid_context(brief),
-            'Complete the Brief goal and Context before checking revisions.')
+    require(bool(prd), 'PRD is missing or empty: ' + base + 'prd.md')
+    require(bool(field(prd, 'Goal')) and valid_context(prd),
+            'Complete the PRD goal and Context before checking revisions.')
     require(bool(tasks), 'Tasks are missing or empty: ' + base + 'tasks.md')
     require(bool(read_tasks(tasks)), 'Add at least one task before checking revisions.')
-    lineage = inspect_lineage(brief, tasks)
+    lineage = inspect_lineage(prd, tasks)
     require(not lineage.issue, lineage.issue)
-    selected_ids = {lineage.brief.revision, lineage.tasks.revision}
+    selected_ids = {lineage.prd.revision, lineage.tasks.revision}
     warnings = duplicate_revision_warnings(root, selected_ids)
     print('Feature: ' + path.name)
     for label, value in lineage_fields(lineage):
@@ -945,41 +970,50 @@ def execution_time(attempts):
 
 def feature_status(root, path):
     base = 'features/' + path.name + '/'
-    brief = read_document(root, base + 'brief.md')
-    require(bool(brief), 'Brief is missing or empty: ' + base + 'brief.md')
+    prd_name = prd_filename(root, path)
+    prd = read_document(root, base + prd_name)
+    require(bool(prd), 'PRD is missing or empty: ' + base + prd_name)
     tasks = read_document(root, base + 'tasks.md')
     rows = read_tasks(tasks)
-    checks = acceptance_checks(brief)
-    lineage = inspect_lineage(brief, tasks)
+    checks = acceptance_checks(prd)
+    lineage = inspect_lineage(prd, tasks)
     completed = sum(task.result == 'Pass' for task in rows)
     current = next((task for task in rows if task.result != 'Pass'), None)
-    goal = field(brief, 'Goal')
+    goal = field(prd, 'Goal')
     attempts = execution_attempts(root, path.name)
-    result = {'goal': goal or 'Not filled in', 'stage': 'Brief',
+    result = {'goal': goal or 'Not filled in', 'stage': 'PRD',
               'state': 'Needs attention', 'reason': 'Approval required',
               'current': current.label if current else 'None', 'task': current,
               'completed': completed, 'total': len(rows), 'checks': checks,
-              'next': 'Fill in the Brief and its Context.',
+              'next': 'Fill in the PRD and its Context.',
+              'handoff': ('Waiting for PRD input', 'Open the PRD or reply here with the missing details.'),
               'time': execution_time(attempts),
-              'attempts': attempts,
+              'attempts': attempts, 'prd_name': prd_name,
               'revision_fields': lineage_fields(lineage)}
-    if not goal or not valid_context(brief):
+    if not goal or not valid_context(prd):
         return result
-    if lineage.brief.state != 'valid':
-        result.update(reason='Missing prerequisite', next=lineage.issue)
+    if lineage.prd.state != 'valid':
+        result.update(reason='Missing prerequisite', next=lineage.issue,
+                      handoff=('Revision needs updating', lineage.issue))
         return result
-    if not approved(brief):
-        result['next'] = 'Review and approve the recorded Brief revision.'
+    if not approved(prd):
+        result['next'] = 'Review and approve the recorded PRD revision.'
+        result['handoff'] = ('Waiting for PRD approval', 'Reply “Approve PRD”.')
         return result
     result['stage'] = 'Tasks'
     if not rows:
-        result.update(reason='Missing prerequisite', next='Prepare tasks from the template for approval.')
+        result.update(reason='Missing prerequisite', next='Prepare tasks from the template for approval.',
+                      handoff=('Ready to prepare tasks', 'Send ' + skill_command('tasks', path.name) + '.'))
         return result
     if lineage.tasks.state != 'valid' or lineage.state != 'Current':
         result.update(reason='Missing prerequisite', next=lineage.issue)
+        result['handoff'] = (
+            ('Task list is out of date', 'Send ' + skill_command('tasks', path.name) + '.')
+            if lineage.state == 'Stale' else ('Revision needs updating', lineage.issue))
         return result
     if not approved(tasks):
         result['next'] = 'Review the task list and record human approval.'
+        result['handoff'] = ('Waiting for task-list approval', 'Reply “Approve task list”.')
         return result
     result['stage'] = 'Implementation'
     stops = {
@@ -990,30 +1024,71 @@ def feature_status(root, path):
     for task in rows:
         if task.result in stops:
             reason, action = stops[task.result]
-            result.update(current=task.label, task=task, reason=reason, next=action)
+            result.update(current=task.label, task=task, reason=reason, next=action,
+                          handoff=(reason, action))
             return result
     if completed == len(rows):
         result['stage'] = 'Review'
         if checks and all(checks):
-            result.update(state='Complete', reason='', next='Accepted.')
+            result.update(state='Complete', reason='', next='Accepted.', handoff=('Feature complete', ''))
         elif not checks:
-            result['next'] = 'Add observable acceptance checks to the Brief and review the outcome.'
+            result['next'] = 'Add observable acceptance checks to the PRD and review the outcome.'
         else:
-            result['next'] = 'Review the outcome and check every Brief acceptance item.'
+            result['next'] = 'Review the outcome and check every PRD acceptance item.'
+        if result['state'] != 'Complete':
+            result['handoff'] = ('Waiting for final acceptance',
+                                 'Open the linked PRD or ask me to walk through its checks here.')
         return result
     unverified = field(tasks, 'Mode').lower() == 'unverified'
-    previous = rows[rows.index(current) - 1] if current != rows[0] else None
+    previous_tasks = rows[:rows.index(current)]
+    reviewed = {'Approved ' + lineage.tasks.revision, 'Skipped ' + lineage.tasks.revision}
+    pending_review = next((task for task in previous_tasks if task.review not in reviewed), None)
     result.update(state='Ready', reason='', mode='Unverified' if unverified else 'Verified',
-                  previous=previous,
+                  previous=previous_tasks[-1] if previous_tasks else None,
+                  handoff=('Ready to build', 'Send ' + skill_command('build', path.name) + '.'),
                   next='Work on this approved task with your agent.')
+    if pending_review and not unverified:
+        result.update(state='Needs attention', reason='Approval required', review_task=pending_review,
+                      handoff=('Waiting for ' + pending_review.task_id + ' review',
+                               'Reply “Approve ' + pending_review.task_id + '” or tell me what to change.'),
+                      next='Review ' + pending_review.task_id + ' before continuing.')
     return result
+
+
+def skill_command(verb, feature):
+    # Older feature directories may contain Markdown punctuation or whitespace.
+    return '$ggez ' + verb + ' for ' + json.dumps(feature, ensure_ascii=False)
+
+
+def status_value(value):
+    return ''.join(c if c.isprintable() else ' ' for c in str(value))
+
+
+def print_handoff_status(root, path, info):
+    stopped, action = info['handoff']
+    print('Feature: ' + status_value(path.name))
+    print('Stage: ' + info['stage'])
+    print('\nStopped: ' + stopped)
+    review_task = info.get('review_task')
+    if review_task:
+        document = read_document(root, 'features/' + path.name + '/tasks.md')
+        heading = r'^- \[[xX]\] ' + re.escape(review_task.task_id) + r' (?:—|-) '
+        match = re.search(heading, document, re.M)
+        location = ':' + str(document.count('\n', 0, match.start()) + 1) if match else ''
+        print('\nResult: ' + review_task.result)
+        print('\nReview: ' + status_value(path / 'tasks.md') + location)
+    elif stopped == 'Waiting for task-list approval':
+        print('\nReview: ' + status_value(path / 'tasks.md'))
+    elif stopped in ('Waiting for PRD input', 'Waiting for PRD approval', 'Waiting for final acceptance'):
+        print('\nReview: ' + status_value(path / info['prd_name']))
+    if action:
+        print('\nTo continue: ' + status_value(action))
 
 
 def print_status(path, info):
     # Keep document text from emitting terminal control sequences.
     def show(label, value):
-        clean = ''.join(c if c.isprintable() else ' ' for c in str(value))
-        print(label + ': ' + clean)
+        print(label + ': ' + status_value(value))
 
     def heading(title):
         print('\n' + '─' * 40 + '\n' + title + '\n')
@@ -1038,12 +1113,15 @@ def print_status(path, info):
         heading('FEATURE COMPLETE' if complete else 'ACCEPTANCE REVIEW')
         show('Acceptance checks', f'{sum(checks)}/{len(checks)} checked' if checks else 'Unavailable')
         show('Outcome' if complete else 'To finish', info['next'])
+    elif 'review_task' in info:
+        heading('TASK REVIEW')
+        show('Previous task passed', info['review_task'].label)
+        show('To continue', info['next'])
     elif info['state'] == 'Ready':
         heading('TO CONTINUE')
         previous = info['previous']
-        if previous and info['mode'] == 'Verified':
+        if previous:
             show('Previous task passed', previous.label)
-            print('If review is pending, review it before starting this task.')
         print(info['next'])
         show('Mode', info['mode'])
         if info['mode'] == 'Verified':
@@ -1067,9 +1145,9 @@ def print_status(path, info):
         show(label, value)
 
     heading('FILES')
-    for name in ('brief.md', 'tasks.md'):
+    for name in (info['prd_name'], 'tasks.md'):
         if (path / name).is_file():
-            show(name, path / name)
+            show('PRD' if name == info['prd_name'] else name, path / name)
 
 
 def status_project(args):
@@ -1085,11 +1163,18 @@ def status_project(args):
         print('No features yet. Start one with ggez plan "Feature title".')
         return 0
     else:
-        path = choose_feature(paths)
+        active = read_document(root, ACTIVE_FEATURE).strip()
+        path = next((path for path in paths if path.name == active), None)
+        if path is None:
+            path = choose_feature(paths)
         if path is None:
             print('Cancelled; no files changed.')
             return 0
-    print_status(path, feature_status(root, path))
+    info = feature_status(root, path)
+    if args.handoff:
+        print_handoff_status(root, path, info)
+    else:
+        print_status(path, info)
     return 0
 
 
@@ -1137,20 +1222,21 @@ def main(argv=None):
     init.add_argument('--dry-run', action='store_true', help='Preview without writing files.')
     init.add_argument('--yes', action='store_true', help='Confirm the preview and compatibility with existing rules.')
     init.set_defaults(handler=init_project)
-    plan = commands.add_parser('plan', help='Create a blank Brief or select a feature.')
+    plan = commands.add_parser('plan', help='Create a blank PRD or select a feature.')
     plan.add_argument('title', nargs='?')
     plan.add_argument('--project', type=Path, default=Path('.'))
     plan.set_defaults(handler=plan_feature)
     status = commands.add_parser('status', help='Show task progress, recorded time, and file paths.')
     status.add_argument('feature', nargs='?')
     status.add_argument('--project', type=Path, default=Path('.'))
+    status.add_argument('--handoff', action='store_true', help='Print the stage, stopping point, and next action.')
     status.set_defaults(handler=status_project)
-    revise = commands.add_parser('revise', help='Record an immutable Brief or task-set revision.')
-    revise.add_argument('document', choices=REVISION_KINDS)
+    revise = commands.add_parser('revise', help='Record an immutable PRD or task-set revision.')
+    revise.add_argument('document', choices=(*REVISION_KINDS, 'brief'), metavar='{prd,tasks}')
     revise.add_argument('feature', nargs='?')
     revise.add_argument('--project', type=Path, default=Path('.'))
     revise.set_defaults(handler=revise_feature)
-    check = commands.add_parser('check', help='Validate Brief and task-set revision lineage.')
+    check = commands.add_parser('check', help='Validate PRD and task-set revision lineage.')
     check.add_argument('feature', nargs='?')
     check.add_argument('--project', type=Path, default=Path('.'))
     check.set_defaults(handler=check_feature)
@@ -1161,7 +1247,7 @@ def main(argv=None):
         if hasattr(args, 'handler'):
             return args.handler(args)
         if read_target(Path.cwd().resolve(), MANIFEST) is not None:
-            return status_project(argparse.Namespace(project=Path.cwd(), feature=None))
+            return status_project(argparse.Namespace(project=Path.cwd(), feature=None, handoff=False))
         parser.print_help()
         print('\nStart here: ggez init --dry-run')
         return 0

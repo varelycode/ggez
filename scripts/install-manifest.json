@@ -10,6 +10,7 @@
   "optional": [
     "scripts/ggez_revisions.py",
     "scripts/tasks.py",
+    "templates/ggez/SKILL.md",
     "templates/ralph/.agent/tasks.json",
     "templates/ralph/.agent/tasks/TASK-1.json",
     "templates/ralph/.agent/tasks/TASK-2.json"

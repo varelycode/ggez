@@ -2,7 +2,7 @@
   "id": "TASK-1",
   "title": "Verify project prerequisites and access",
   "category": "setup",
-  "description": "Check the agreed Brief and the prerequisites needed to build and verify this slice.",
+  "description": "Check the agreed PRD and the prerequisites needed to build and verify this slice.",
   "acceptanceCriteria": [
     "{{Required tools, access, and test data are verified, with any blocker reported before implementation}}",
     "No secrets or private note contents appear in committed artifacts."
@@ -10,7 +10,7 @@
   "steps": [
     {
       "step": 1,
-      "description": "Read the Brief and identify required setup",
+      "description": "Read the PRD and identify required setup",
       "details": "Read .agent/prd/PRD.md and its direct Context. Derive setup from the approved Outcome, Scope, Safety, and codebase; record only relevant tools, services, environment variable names, and test data.",
       "pass": false
     },
