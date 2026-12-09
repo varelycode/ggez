@@ -27,6 +27,7 @@ xcuserdata/
 
 # Runtime logs
 *.log
+.ggez/active-feature
 
 # Python helper output
 __pycache__/

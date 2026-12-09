@@ -1,11 +1,11 @@
 # ggez
 
-ggez keeps feature work in a Brief and task plan with immutable revision lineage.
+ggez keeps a feature’s product requirements (PRD) and task plan in two files.
 
-1. Fill the Brief, record its revision, and get approval.
+1. Fill the PRD, record its revision, and get approval.
 2. Generate tasks from that revision, record them, and get approval.
 3. Build and test. Each task records one fixed Result.
-4. Check the Brief acceptance list when the outcome is ready.
+4. Check the PRD acceptance list when the outcome is ready.
 
 ## install
 
@@ -21,13 +21,15 @@ Requires macOS or Linux, Python 3.9+, and curl.
 ggez init
 ggez --version
 ggez plan "my next feature"
-ggez revise brief
+ggez revise prd
 ggez revise tasks
 ggez check
 ggez status
 ```
 
-Feature arguments are optional; ggez selects the only feature or offers fuzzy selection. `init` previews templates and scoped agent rules. `revise` records metadata without rewriting definitions. `check` and `status` are read-only.
+Use the [Codex skill](templates/ggez/SKILL.md) for `$ggez`, `$ggez plan`, `$ggez tasks`, and `$ggez build`. Add `--unverified` to build to skip per-task review while keeping checks.
+
+`init` previews changes. `check` and `status` are read-only.
 
 Update an installed CLI with `ggez update`.
 

@@ -18,7 +18,7 @@ class StatusTests(unittest.TestCase):
         before, desired = ggez.plan_init(self.root)
         ggez.apply_init(self.root, before, desired)
         self.feature = ggez.create_feature(self.root, 'Login')
-        self.brief = ('# Login\n\n**Goal:** Let people sign in\n\n'
+        self.prd = ('# Login\n\n**Goal:** Let people sign in\n\n'
                       '**Approval:** Reviewer, 2026-10-06\n\n'
                       '## Context — **Required**\n\n'
                       '- [Login design](docs/login.md) — Defines the approved flow.\n\n'
@@ -27,11 +27,11 @@ class StatusTests(unittest.TestCase):
                       '- [ ] TASK-1 — Setup\n\n  - **Result:** Pending\n\n'
                       '- [ ] TASK-2 — Login\n\n  - **Result:** Pending\n'
                       '  - Done when: A valid account can sign in.\n')
-        self.write('brief.md', self.brief)
+        self.write('prd.md', self.prd)
         self.write('tasks.md', self.tasks)
-        ggez.revise_document(self.root, self.feature, 'brief')
+        ggez.revise_document(self.root, self.feature, 'prd')
         ggez.revise_document(self.root, self.feature, 'tasks')
-        self.brief = (self.feature / 'brief.md').read_text()
+        self.prd = (self.feature / 'prd.md').read_text()
         self.tasks = (self.feature / 'tasks.md').read_text()
 
     def write(self, name, content):
@@ -40,9 +40,9 @@ class StatusTests(unittest.TestCase):
     def status(self):
         return ggez.feature_status(self.root, self.feature)
 
-    def cli_status(self):
+    def cli_status(self, *options):
         result = subprocess.run([sys.executable, '-B', str(ROOT / 'scripts/ggez.py'),
-                                 'status', '--project', str(self.root), self.feature.name],
+                                 'status', '--project', str(self.root), self.feature.name, *options],
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout
@@ -61,7 +61,7 @@ class StatusTests(unittest.TestCase):
         path.write_text(text[:match.start()] + header + body + text[match.end():])
 
     def accept(self):
-        path = self.feature / 'brief.md'
+        path = self.feature / 'prd.md'
         path.write_text(path.read_text().replace('- [ ]', '- [x]'))
 
     def pass_tasks(self):
@@ -86,22 +86,22 @@ class StatusTests(unittest.TestCase):
         self.assertIn('Unavailable', result['time'])
 
     def test_draft_brief_needs_approval(self):
-        self.write('brief.md', '# Brief\n\n**Goal:** [Goal]\n\n**Approval:** [Reviewer]\n')
+        self.write('prd.md', '# PRD\n\n**Goal:** [Goal]\n\n**Approval:** [Reviewer]\n')
         result = self.status()
-        self.assertEqual((result['stage'], result['reason']), ('Brief', 'Approval required'))
+        self.assertEqual((result['stage'], result['reason']), ('PRD', 'Approval required'))
 
     def test_context_accepts_references_or_exact_none_statement(self):
-        self.assertTrue(ggez.valid_context(self.brief))
-        notes = self.brief.replace(
+        self.assertTrue(ggez.valid_context(self.prd))
+        notes = self.prd.replace(
             '## Context — **Required**\n\n',
             '## Context — **Required**\n\nRead these sources before tasks.\n\n').replace(
             '## Acceptance checks',
             '**Architecture**\n\n- One CLI reads the workflow files.\n\n## Acceptance checks')
         self.assertTrue(ggez.valid_context(notes))
         context = ('## Context — **Required**\n\n'
-                   'None beyond AGENTS.md and this Brief\n\n')
+                   'None beyond AGENTS.md and this PRD\n\n')
         exact_none = re.sub(r'## Context — \*\*Required\*\*\n.*?(?=## Acceptance)',
-                            context, self.brief, flags=re.S)
+                            context, self.prd, flags=re.S)
         self.assertTrue(ggez.valid_context(exact_none))
 
     def test_invalid_context_requires_brief_approval(self):
@@ -117,14 +117,14 @@ class StatusTests(unittest.TestCase):
         for body in invalid:
             with self.subTest(body=body):
                 replacement = '## Context — **Required**\n\n' + body + '\n\n'
-                self.write('brief.md', re.sub(pattern, replacement, self.brief, flags=re.S))
+                self.write('prd.md', re.sub(pattern, replacement, self.prd, flags=re.S))
                 result = self.status()
                 self.assertEqual((result['stage'], result['reason']),
-                                 ('Brief', 'Approval required'))
+                                 ('PRD', 'Approval required'))
 
     def test_blank_goal_does_not_read_next_field(self):
-        self.write('brief.md', '# Brief\n\n**Goal:**\n\n**Approval:** Reviewer\n')
-        self.assertEqual(self.status()['stage'], 'Brief')
+        self.write('prd.md', '# PRD\n\n**Goal:**\n\n**Approval:** Reviewer\n')
+        self.assertEqual(self.status()['stage'], 'PRD')
 
     def test_missing_tasks_and_empty_queue_have_no_percentage(self):
         for content in ('', '# Tasks\n\n## Queue\n'):
@@ -143,7 +143,31 @@ class StatusTests(unittest.TestCase):
         result = self.status()
         self.assertEqual(result['completed'], 1)
         self.assertIn('TASK-2', result['current'])
-        self.assertEqual(result['state'], 'Ready')
+        self.assertEqual(result['reason'], 'Approval required')
+        self.assertIn('TASK REVIEW\n\nPrevious task passed: TASK-1 — Setup', self.cli_status())
+        self.record_review('Approved', ggez.field(self.tasks, 'Revision'))
+        self.assertEqual(self.status()['state'], 'Ready')
+        self.assertIn('Task: TASK-2 — Login', self.cli_status())
+
+    def record_review(self, disposition, revision):
+        path = self.feature / 'tasks.md'
+        path.write_text(path.read_text().replace(
+            '  - **Result:** Pass', '  - **Result:** Pass\n  - **Review:** ' + disposition + ' ' + revision, 1))
+
+    def test_review_for_an_old_revision_does_not_authorize_resume(self):
+        self.set_result('TASK-1', 'Pass')
+        self.record_review('Approved', ggez.field(self.tasks, 'Revision'))
+        path = self.feature / 'tasks.md'
+        path.write_text(path.read_text().replace('A valid account', 'An active account'))
+        ggez.revise_document(self.root, self.feature, 'tasks')
+        path.write_text(path.read_text().replace('[Reviewer and date; leave blank until approved]',
+                                                 'Fixture reviewer'))
+        self.assertIn('TASK REVIEW', self.cli_status())
+
+    def test_unverified_review_record_resumes_in_a_fresh_verified_turn(self):
+        self.set_result('TASK-1', 'Pass')
+        self.record_review('Skipped', ggez.field(self.tasks, 'Revision'))
+        self.assertIn('Mode: Verified', self.cli_status())
 
     def test_failure_results_map_to_fixed_reasons(self):
         for task_result, reason in [('Fail', 'Check failed'),
@@ -191,15 +215,15 @@ class StatusTests(unittest.TestCase):
     def test_complete_requires_every_brief_acceptance_check(self):
         self.complete()
         self.assertEqual(self.status()['state'], 'Complete')
-        brief = (self.feature / 'brief.md').read_text()
-        self.write('brief.md', brief.replace('- [x] Login', '- [ ] Login'))
+        prd = (self.feature / 'prd.md').read_text()
+        self.write('prd.md', prd.replace('- [x] Login', '- [ ] Login'))
         self.assertNotEqual(self.status()['state'], 'Complete')
 
     def test_malformed_brief_acceptance_check_is_rejected(self):
         self.complete()
-        brief = (self.feature / 'brief.md').read_text()
-        self.write('brief.md', brief.replace('- [x] Login', '- [!] Login'))
-        with self.assertRaisesRegex(ggez.ProjectError, 'Malformed Brief acceptance'):
+        prd = (self.feature / 'prd.md').read_text()
+        self.write('prd.md', prd.replace('- [x] Login', '- [!] Login'))
+        with self.assertRaisesRegex(ggez.ProjectError, 'Malformed PRD acceptance'):
             self.status()
 
     def test_usage_counts_retries_dedupes_and_excludes_wait(self):
@@ -245,18 +269,40 @@ class StatusTests(unittest.TestCase):
             'CURRENT TASK\n\nTask: TASK-2 — Login\nResult: Pending\n'
             'Finish line: A valid account can sign in.\n'
             'Task checks: Unavailable (no per-check results)\n',
-            'TO CONTINUE\n\n'
+            'TASK REVIEW\n\n'
             'Previous task passed: TASK-1 — Setup\n'
-            'If review is pending, review it before starting this task.\n'
-            'Work on this approved task with your agent.\nMode: Verified\n'
-            'Stop after: One tested task with a recorded Result. Review it before continuing.\n'
-            'Stop early on a failed check, blocker, interruption, or scope change.\n',
+            'To continue: Review TASK-1 before continuing.\n',
             'RECORDED TIME\n\nExecution time: 7.0s recorded\nTASK-2: 4.0s recorded\n',
             'REVISIONS\n\n' + revisions,
-            f'FILES\n\nbrief.md: {self.feature / "brief.md"}\ntasks.md: {self.feature / "tasks.md"}\n',
+            f'FILES\n\nPRD: {self.feature / "prd.md"}\ntasks.md: {self.feature / "tasks.md"}\n',
         ]))
         self.assertEqual(first, self.cli_status())
         self.assertEqual(before, {p: p.read_bytes() for p in self.root.rglob('*') if p.is_file()})
+
+    def test_task_list_handoff_gives_the_review_file_and_reply(self):
+        self.write('tasks.md', self.tasks.replace('Reviewer, 2026-10-06', '[Reviewer]'))
+        self.assertEqual(self.cli_status('--handoff'),
+                         'Feature: login\nStage: Tasks\n\nStopped: Waiting for task-list approval\n\n'
+                         f'Review: {self.feature / "tasks.md"}\n\n'
+                         'To continue: Reply “Approve task list”.\n')
+
+    def test_task_handoff_points_to_passed_task_instead_of_pending_task(self):
+        self.set_result('TASK-1', 'Pass')
+        output = self.cli_status('--handoff')
+        tasks = self.feature / 'tasks.md'
+        line = next(number for number, text in enumerate(tasks.read_text().splitlines(), 1)
+                    if text.startswith('- [x] TASK-1 '))
+        self.assertEqual(output,
+                         'Feature: login\nStage: Implementation\n\nStopped: Waiting for TASK-1 review\n\n'
+                         f'Result: Pass\n\nReview: {tasks}:{line}\n\n'
+                         'To continue: Reply “Approve TASK-1” or tell me what to change.\n')
+        self.assertEqual(output, self.cli_status('--handoff'))
+
+    def test_handoff_offers_build_when_ready_and_omits_action_when_complete(self):
+        self.assertIn('To continue: Send $ggez build for "login".', self.cli_status('--handoff'))
+        self.complete()
+        self.assertEqual(self.cli_status('--handoff'),
+                         'Feature: login\nStage: Review\n\nStopped: Feature complete\n')
 
     def test_cli_names_the_task_that_stopped_even_if_an_earlier_task_is_pending(self):
         for task_result, reason in [('Fail', 'Check failed'),
@@ -280,10 +326,10 @@ class StatusTests(unittest.TestCase):
                       self.cli_status())
 
     def test_cli_points_to_stale_task_recovery(self):
-        self.write('brief.md', self.brief.replace('Let people sign in', 'Let members sign in'))
-        ggez.revise_document(self.root, self.feature, 'brief')
-        brief = (self.feature / 'brief.md').read_text()
-        self.write('brief.md', brief.replace('[Reviewer and date; leave blank until approved]',
+        self.write('prd.md', self.prd.replace('Let people sign in', 'Let members sign in'))
+        ggez.revise_document(self.root, self.feature, 'prd')
+        prd = (self.feature / 'prd.md').read_text()
+        self.write('prd.md', prd.replace('[Reviewer and date; leave blank until approved]',
                                              'Fixture reviewer'))
         output = self.cli_status()
         self.assertIn('Stage: Tasks', output)
@@ -300,7 +346,7 @@ class StatusTests(unittest.TestCase):
         self.set_result('TASK-1', 'Pass')
         output = self.cli_status()
         self.assertIn('Mode: Unverified\nStop after: All approved tasks pass.', output)
-        self.assertNotIn('Previous task passed', output)
+        self.assertNotIn('TASK REVIEW', output)
 
     def test_multiple_feature_selection_and_cancel(self):
         ggez.create_feature(self.root, 'Other')
@@ -318,6 +364,17 @@ class StatusTests(unittest.TestCase):
                                 cwd=self.root, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('Feature: login', result.stdout)
+
+    def test_fresh_process_resumes_the_saved_feature_with_multiple_candidates(self):
+        ggez.create_feature(self.root, 'Other')
+        (self.root / '.ggez/active-feature').write_text('login\n')
+        self.set_result('TASK-1', 'Pass')
+        result = subprocess.run([sys.executable, '-B', str(ROOT / 'scripts/ggez.py')],
+                                cwd=self.root, input='', capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Feature: login', result.stdout)
+        self.assertIn('To continue: Review TASK-1 before continuing.', result.stdout)
+        self.assertNotIn('Choose a number', result.stdout)
 
 
 if __name__ == '__main__':

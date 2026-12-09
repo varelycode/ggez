@@ -51,18 +51,18 @@ class WorkflowTests(unittest.TestCase):
                     run('init', '--yes')
                     run('plan', 'Login')
                     output = run('status')
-                    self.assertIn('Stage: Brief', output)
+                    self.assertIn('Stage: PRD', output)
                     self.assertNotIn('State:', output)
                     self.assertNotIn('Goal:', output)
                     self.assertNotIn('Next:', output)
                     self.assertIn('0/0 (Not available)', output)
                     feature = project / 'features/login'
-                    brief = feature / 'brief.md'
-                    text = brief.read_text()
+                    prd = feature / 'prd.md'
+                    text = prd.read_text()
                     self.assertIn('**Goal:** [What', text)
                     self.assertIn('**Approval:** [Reviewer', text)
                     # Sample approvals exercise the read model; no real feature is accepted.
-                    brief.write_text(text.replace('[What should this feature let the person do?]',
+                    prd.write_text(text.replace('[What should this feature let the person do?]',
                                                   'Sign in').replace(
                                                     '[What current problem or dependency makes this worth doing next?]',
                                                     'People cannot access their accounts.').replace(
@@ -71,8 +71,8 @@ class WorkflowTests(unittest.TestCase):
                                                         '[Reviewer and date; leave blank until approved]',
                                                         'Fixture reviewer, 2026-10-06').replace(
                                                           '- [Path or URL] — [Why the agent needs it]',
-                                                          'None beyond AGENTS.md and this Brief'))
-                    run('revise', 'brief', 'login')
+                                                          'None beyond AGENTS.md and this PRD'))
+                    run('revise', 'prd', 'login')
                     (feature / 'tasks.md').write_text(
                         '# Tasks\n\n**Approval:** Fixture reviewer\n\n## Queue\n\n'
                         '- [x] TASK-1 — Test login\n\n  - **Result:** Pass\n')
@@ -84,11 +84,11 @@ class WorkflowTests(unittest.TestCase):
                     self.assertNotIn('Goal:', output)
                     self.assertNotIn('Next:', output)
                     self.assertIn('Unavailable', output)
-                    brief.write_text(brief.read_text().replace('- [ ]', '- [x]'))
+                    prd.write_text(prd.read_text().replace('- [ ]', '- [x]'))
                     accepted_output = run('status')
                     self.assertIn('Stage: Review', accepted_output)
                     self.assertIn('1/1 (100%)', accepted_output)
-                    self.assertIn(str(feature / 'brief.md'), accepted_output)
+                    self.assertIn(str(feature / 'prd.md'), accepted_output)
                     self.assertNotIn('evidence.md', accepted_output)
                     self.assertNotIn('review.md', accepted_output)
                     self.assertNotIn('State:', accepted_output)
@@ -134,14 +134,14 @@ class WorkflowTests(unittest.TestCase):
 
             run('init', '--yes')
             run('plan', 'Shared context')
-            brief = parent / 'features/shared-context/brief.md'
-            text = brief.read_text().replace(
+            prd = parent / 'features/shared-context/prd.md'
+            text = prd.read_text().replace(
                 '[What should this feature let the person do?]', 'Coordinate both repositories').replace(
                 '[Reviewer and date; leave blank until approved]', 'Fixture reviewer, 2026-10-20').replace(
                 '- [Path or URL] — [Why the agent needs it]',
                 '- web/AGENTS.md — Defines web rules.\n- service/AGENTS.md — Defines service rules.')
-            brief.write_text(text)
-            run('revise', 'brief', 'shared-context')
+            prd.write_text(text)
+            run('revise', 'prd', 'shared-context')
             self.assertIn('Stage: Tasks', run('status'))
             self.assertFalse((parent / '.git').exists())
             self.assertEqual(before, {child.name: snapshot(child) for child in children})
