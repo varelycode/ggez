@@ -25,7 +25,8 @@ class StatusTests(unittest.TestCase):
                       '## Acceptance checks\n\n- [ ] Login works\n- [ ] Reviewer accepts the outcome\n')
         self.tasks = ('# Tasks\n\n**Approval:** Reviewer, 2026-10-06\n\n## Queue\n\n'
                       '- [ ] TASK-1 — Setup\n\n  - **Result:** Pending\n\n'
-                      '- [ ] TASK-2 — Login\n\n  - **Result:** Pending\n')
+                      '- [ ] TASK-2 — Login\n\n  - **Result:** Pending\n'
+                      '  - Done when: A valid account can sign in.\n')
         self.write('brief.md', self.brief)
         self.write('tasks.md', self.tasks)
         ggez.revise_document(self.root, self.feature, 'brief')
@@ -38,6 +39,13 @@ class StatusTests(unittest.TestCase):
 
     def status(self):
         return ggez.feature_status(self.root, self.feature)
+
+    def cli_status(self):
+        result = subprocess.run([sys.executable, '-B', str(ROOT / 'scripts/ggez.py'),
+                                 'status', '--project', str(self.root), self.feature.name],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
 
     def set_result(self, task_id, result):
         path = self.feature / 'tasks.md'
@@ -56,9 +64,12 @@ class StatusTests(unittest.TestCase):
         path = self.feature / 'brief.md'
         path.write_text(path.read_text().replace('- [ ]', '- [x]'))
 
-    def complete(self):
+    def pass_tasks(self):
         self.set_result('TASK-1', 'Pass')
         self.set_result('TASK-2', 'Pass')
+
+    def complete(self):
+        self.pass_tasks()
         self.accept()
 
     def usage(self, rows):
@@ -172,8 +183,7 @@ class StatusTests(unittest.TestCase):
             self.status()
 
     def test_all_passing_tasks_need_brief_acceptance(self):
-        self.set_result('TASK-1', 'Pass')
-        self.set_result('TASK-2', 'Pass')
+        self.pass_tasks()
         info = self.status()
         self.assertEqual((info['stage'], info['state'], info['reason']),
                          ('Review', 'Needs attention', 'Approval required'))
@@ -221,24 +231,76 @@ class StatusTests(unittest.TestCase):
             with self.assertRaises(ggez.ProjectError):
                 self.status()
 
-    def test_cli_reports_only_brief_and_tasks_without_writing(self):
+    def test_cli_status_has_fixed_sections_and_is_repeatable_and_read_only(self):
         self.set_result('TASK-1', 'Pass')
+        self.usage([{'attempt_id': 'a', 'execution_seconds': 3},
+                    {'attempt_id': 'b', 'task_id': 'TASK-2', 'execution_seconds': 4}])
         before = {p: p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
-        result = subprocess.run([sys.executable, '-B', str(ROOT / 'scripts/ggez.py'),
-                                 'status', '--project', str(self.root)],
-                                capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        for value in ('Feature: login', 'Current task: TASK-2', 'Stage: Implementation',
-                      '1/2 (50%)', 'Execution time: Unavailable'):
-            self.assertIn(value, result.stdout)
-        labels = [line.split(':', 1)[0] for line in result.stdout.splitlines()]
-        self.assertEqual(labels, ['Feature', 'Current task', 'Stage', 'Completed',
-                                  'Execution time', 'Brief revision', 'Brief created',
-                                  'Task revision', 'Task created', 'Lineage',
-                                  'brief.md', 'tasks.md'])
-        for name in ('brief.md', 'tasks.md'):
-            self.assertIn(str(self.feature / name), result.stdout)
+        first = self.cli_status()
+        divider = '\n' + '─' * 40 + '\n'
+        revisions = ''.join(label + ': ' + value + '\n'
+                            for label, value in self.status()['revision_fields'])
+        self.assertEqual(first, divider.join([
+            'Feature: login\nStage: Implementation\nCompleted: 1/2 (50%)\n',
+            'CURRENT TASK\n\nTask: TASK-2 — Login\nResult: Pending\n'
+            'Finish line: A valid account can sign in.\n'
+            'Task checks: Unavailable (no per-check results)\n',
+            'TO CONTINUE\n\n'
+            'Previous task passed: TASK-1 — Setup\n'
+            'If review is pending, review it before starting this task.\n'
+            'Work on this approved task with your agent.\nMode: Verified\n'
+            'Stop after: One tested task with a recorded Result. Review it before continuing.\n'
+            'Stop early on a failed check, blocker, interruption, or scope change.\n',
+            'RECORDED TIME\n\nExecution time: 7.0s recorded\nTASK-2: 4.0s recorded\n',
+            'REVISIONS\n\n' + revisions,
+            f'FILES\n\nbrief.md: {self.feature / "brief.md"}\ntasks.md: {self.feature / "tasks.md"}\n',
+        ]))
+        self.assertEqual(first, self.cli_status())
         self.assertEqual(before, {p: p.read_bytes() for p in self.root.rglob('*') if p.is_file()})
+
+    def test_cli_names_the_task_that_stopped_even_if_an_earlier_task_is_pending(self):
+        for task_result, reason in [('Fail', 'Check failed'),
+                                    ('Blocked', 'Missing prerequisite'),
+                                    ('Interrupted', 'Run interrupted')]:
+            with self.subTest(task_result=task_result):
+                self.set_result('TASK-2', task_result)
+                output = self.cli_status()
+                self.assertIn('Task: TASK-2 — Login\nResult: ' + task_result, output)
+                self.assertIn('TASK STOPPED\n\nReason: ' + reason, output)
+                self.assertNotIn('TO CONTINUE\n\n', output)
+
+    def test_cli_shows_review_until_the_last_acceptance_check_is_checked(self):
+        self.pass_tasks()
+        output = self.cli_status()
+        self.assertIn('Stage: Review\nCompleted: 2/2 (100%)', output)
+        self.assertIn('ACCEPTANCE REVIEW\n\nAcceptance checks: 0/2 checked', output)
+        self.assertNotIn('FEATURE COMPLETE', output)
+        self.accept()
+        self.assertIn('FEATURE COMPLETE\n\nAcceptance checks: 2/2 checked\nOutcome: Accepted.',
+                      self.cli_status())
+
+    def test_cli_points_to_stale_task_recovery(self):
+        self.write('brief.md', self.brief.replace('Let people sign in', 'Let members sign in'))
+        ggez.revise_document(self.root, self.feature, 'brief')
+        brief = (self.feature / 'brief.md').read_text()
+        self.write('brief.md', brief.replace('[Reviewer and date; leave blank until approved]',
+                                             'Fixture reviewer'))
+        output = self.cli_status()
+        self.assertIn('Stage: Tasks', output)
+        self.assertIn('BEFORE CONTINUING\n\nReason: Missing prerequisite', output)
+        self.assertIn('Regenerate the tasks, then run ggez revise tasks.', output)
+        self.assertIn('Lineage: Stale', output)
+
+    def test_cli_unverified_mode_has_a_different_stop_condition(self):
+        self.write('tasks.md', self.tasks.replace('## Queue', '**Mode:** Unverified\n\n## Queue'))
+        ggez.revise_document(self.root, self.feature, 'tasks')
+        tasks = (self.feature / 'tasks.md').read_text()
+        self.write('tasks.md', tasks.replace('[Reviewer and date; leave blank until approved]',
+                                             'Fixture reviewer'))
+        self.set_result('TASK-1', 'Pass')
+        output = self.cli_status()
+        self.assertIn('Mode: Unverified\nStop after: All approved tasks pass.', output)
+        self.assertNotIn('Previous task passed', output)
 
     def test_multiple_feature_selection_and_cancel(self):
         ggez.create_feature(self.root, 'Other')

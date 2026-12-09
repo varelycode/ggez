@@ -25,7 +25,7 @@ LEGACY_TEMPLATES = ('evidence.md', 'review.md')
 BUNDLE = Path(__file__).resolve().parents[1] / 'templates'
 MANIFEST = '.ggez/install.json'
 MANIFEST_VERSION = 2
-VERSION = '0.2.1'
+VERSION = '0.3.0'
 
 
 # Revision identities
@@ -622,6 +622,18 @@ def read_document(root, name):
     return content.decode('utf-8') if content is not None else ''
 
 
+@dataclass(frozen=True)
+class TaskStatus:
+    task_id: str
+    title: str
+    result: str
+    done_when: str
+
+    @property
+    def label(self):
+        return self.task_id + ' — ' + self.title
+
+
 def read_tasks(text):
     queue = section(text, 'Queue')
     matches = list(re.finditer(
@@ -640,8 +652,10 @@ def read_tasks(text):
         checked = check.lower() == 'x'
         require(checked == (result == 'Pass'),
                 task_id + ' must be checked exactly when Result is Pass.')
-        rows.append((task_id, title, checked, result))
-    require(len({row[0] for row in rows}) == len(rows), 'Duplicate task ID in tasks.md.')
+        done_when = re.search(r'^[ \t]+- Done when:[ \t]*([^\n]+)', body, re.M)
+        rows.append(TaskStatus(task_id, title, result,
+                               done_when.group(1).strip() if done_when else ''))
+    require(len({row.task_id for row in rows}) == len(rows), 'Duplicate task ID in tasks.md.')
     return rows
 
 
@@ -894,10 +908,8 @@ def check_feature(args):
 
 # Status read model
 
-def execution_time(root, feature_id):
+def execution_attempts(root, feature_id):
     text = read_document(root, '.ggez/features/' + feature_id + '/usage.jsonl')
-    if not text.strip():
-        return 'Unavailable (no execution records)'
     attempts = {}
     for line in text.splitlines():
         if not line.strip():
@@ -916,7 +928,13 @@ def execution_time(root, feature_id):
                 'execution_seconds must be a finite, nonnegative number.')
         require(type(row.get('timing_complete', True)) is bool, 'timing_complete must be true or false.')
         attempts[attempt_id] = row
-    measured = [row for row in attempts.values() if row.get('execution_seconds') is not None]
+    return list(attempts.values())
+
+
+def execution_time(attempts):
+    if not attempts:
+        return 'Unavailable (no execution records)'
+    measured = [row for row in attempts if row.get('execution_seconds') is not None]
     if not measured:
         return 'Unavailable (execution time was not reported)'
     seconds = sum(row['execution_seconds'] for row in measured)
@@ -933,18 +951,25 @@ def feature_status(root, path):
     rows = read_tasks(tasks)
     checks = acceptance_checks(brief)
     lineage = inspect_lineage(brief, tasks)
-    passed = {task_id for task_id, _, checked, result in rows if checked and result == 'Pass'}
-    pending = [(task_id, title) for task_id, title, _, _ in rows if task_id not in passed]
-    result = {'goal': field(brief, 'Goal') or 'Not filled in', 'stage': 'Brief',
+    completed = sum(task.result == 'Pass' for task in rows)
+    current = next((task for task in rows if task.result != 'Pass'), None)
+    goal = field(brief, 'Goal')
+    attempts = execution_attempts(root, path.name)
+    result = {'goal': goal or 'Not filled in', 'stage': 'Brief',
               'state': 'Needs attention', 'reason': 'Approval required',
-              'current': pending[0][0] + ' — ' + pending[0][1] if pending else 'None',
-              'completed': len(passed), 'total': len(rows), 'next': 'Fill the Brief and record human approval.',
-              'time': execution_time(root, path.name),
+              'current': current.label if current else 'None', 'task': current,
+              'completed': completed, 'total': len(rows), 'checks': checks,
+              'next': 'Fill in the Brief and its Context.',
+              'time': execution_time(attempts),
+              'attempts': attempts,
               'revision_fields': lineage_fields(lineage)}
-    if not approved(brief) or not field(brief, 'Goal') or not valid_context(brief):
+    if not goal or not valid_context(brief):
         return result
     if lineage.brief.state != 'valid':
         result.update(reason='Missing prerequisite', next=lineage.issue)
+        return result
+    if not approved(brief):
+        result['next'] = 'Review and approve the recorded Brief revision.'
         return result
     result['stage'] = 'Tasks'
     if not rows:
@@ -957,21 +982,94 @@ def feature_status(root, path):
         result['next'] = 'Review the task list and record human approval.'
         return result
     result['stage'] = 'Implementation'
-    for _, _, _, task_result in rows:
-        reason = {'Fail': 'Check failed', 'Blocked': 'Missing prerequisite',
-                  'Interrupted': 'Run interrupted'}.get(task_result)
-        if reason:
-            result.update(reason=reason, next='Resolve the current task result before continuing.')
+    stops = {
+        'Fail': ('Check failed', 'Inspect the failed check before continuing.'),
+        'Blocked': ('Missing prerequisite', 'Resolve the task blocker before continuing.'),
+        'Interrupted': ('Run interrupted', 'Review the interrupted task before continuing.'),
+    }
+    for task in rows:
+        if task.result in stops:
+            reason, action = stops[task.result]
+            result.update(current=task.label, task=task, reason=reason, next=action)
             return result
-    if len(passed) == len(rows):
+    if completed == len(rows):
         result['stage'] = 'Review'
         if checks and all(checks):
-            result.update(state='Complete', reason='', next='Outcome accepted.')
+            result.update(state='Complete', reason='', next='Accepted.')
+        elif not checks:
+            result['next'] = 'Add observable acceptance checks to the Brief and review the outcome.'
         else:
             result['next'] = 'Review the outcome and check every Brief acceptance item.'
         return result
-    result.update(state='Ready', reason='', next='Continue the first unfinished approved task with your agent.')
+    unverified = field(tasks, 'Mode').lower() == 'unverified'
+    previous = rows[rows.index(current) - 1] if current != rows[0] else None
+    result.update(state='Ready', reason='', mode='Unverified' if unverified else 'Verified',
+                  previous=previous,
+                  next='Work on this approved task with your agent.')
     return result
+
+
+def print_status(path, info):
+    # Keep document text from emitting terminal control sequences.
+    def show(label, value):
+        clean = ''.join(c if c.isprintable() else ' ' for c in str(value))
+        print(label + ': ' + clean)
+
+    def heading(title):
+        print('\n' + '─' * 40 + '\n' + title + '\n')
+
+    show('Feature', path.name)
+    show('Stage', info['stage'])
+    completed, total = info['completed'], info['total']
+    percent = str(100 * completed // total) + '%' if total else 'Not available'
+    show('Completed', f'{completed}/{total} ({percent})')
+
+    heading('CURRENT TASK')
+    show('Task', info['current'])
+    task = info['task']
+    if task is not None and info['stage'] == 'Implementation':
+        show('Result', task.result)
+        show('Finish line', task.done_when or 'Unavailable (no Done when entry)')
+        show('Task checks', 'Unavailable (no per-check results)')
+
+    if info['stage'] == 'Review':
+        checks = info['checks']
+        complete = info['state'] == 'Complete'
+        heading('FEATURE COMPLETE' if complete else 'ACCEPTANCE REVIEW')
+        show('Acceptance checks', f'{sum(checks)}/{len(checks)} checked' if checks else 'Unavailable')
+        show('Outcome' if complete else 'To finish', info['next'])
+    elif info['state'] == 'Ready':
+        heading('TO CONTINUE')
+        previous = info['previous']
+        if previous and info['mode'] == 'Verified':
+            show('Previous task passed', previous.label)
+            print('If review is pending, review it before starting this task.')
+        print(info['next'])
+        show('Mode', info['mode'])
+        if info['mode'] == 'Verified':
+            show('Stop after', 'One tested task with a recorded Result. Review it before continuing.')
+        else:
+            show('Stop after', 'All approved tasks pass.')
+        print('Stop early on a failed check, blocker, interruption, or scope change.')
+    else:
+        heading('TASK STOPPED' if info['stage'] == 'Implementation' else 'BEFORE CONTINUING')
+        show('Reason', info['reason'])
+        show('To continue', info['next'])
+
+    heading('RECORDED TIME')
+    show('Execution time', info['time'])
+    if task is not None and info['stage'] == 'Implementation':
+        attempts = [row for row in info['attempts'] if row.get('task_id') == task.task_id]
+        show(task.task_id, execution_time(attempts))
+
+    heading('REVISIONS')
+    for label, value in info['revision_fields']:
+        show(label, value)
+
+    heading('FILES')
+    for name in ('brief.md', 'tasks.md'):
+        if (path / name).is_file():
+            show(name, path / name)
 
 
 def status_project(args):
@@ -991,23 +1089,7 @@ def status_project(args):
         if path is None:
             print('Cancelled; no files changed.')
             return 0
-    info = feature_status(root, path)
-    # Keep document text from emitting terminal control sequences.
-    def show(label, value):
-        clean = ''.join(c if c.isprintable() else ' ' for c in str(value))
-        print(label + ': ' + clean)
-    show('Feature', path.name)
-    show('Current task', info['current'])
-    show('Stage', info['stage'])
-    count = str(info['completed']) + '/' + str(info['total'])
-    percent = format(100 * info['completed'] / info['total'], '.0f') + '%' if info['total'] else 'Not available'
-    show('Completed', count + ' (' + percent + ')')
-    show('Execution time', info['time'])
-    for label, value in info['revision_fields']:
-        show(label, value)
-    for name in ('brief.md', 'tasks.md'):
-        if (path / name).is_file():
-            show(name, path / name)
+    print_status(path, feature_status(root, path))
     return 0
 
 
